@@ -95,7 +95,8 @@ MIN_SPEED_FOR_DISTANCE_MS = 0.2  # Ignore velocity noise below this when integra
 POOR_HDOP = 0.9  # Above this HDOP, GPS velocity noise grows (0.03-0.22 m/s seen at HDOP ~1.0-1.4 on a moored BlueBoat)
 MAX_SPEED_FLOOR_MS = 0.5  # Cap on the HDOP-scaled speed floor
 SCHEMA_FILE = DATA_DIR / 'schema.json'
-SCHEMA_VERSION = 2  # v2: Ah history corrected for the cAh/mAh bug, per-session Wh, lifetime energy rebuilt
+SCHEMA_VERSION = 3  # v2: Ah history corrected for the cAh/mAh bug, per-session Wh, lifetime energy rebuilt
+                    # v3: ArduRover mode minutes renamed from the old, wrong mode-number table
 AH_INFLATION_RATIO = 10 ** 0.5  # Recorded/expected Ah above this (geometric midpoint of 1x and 10x) = inflated
 MIN_AH_TO_JUDGE = 0.2  # Sessions expected to use less than this can't be judged on their own
 PWM_NEUTRAL = 1500  # Thruster/motor neutral PWM (us)
@@ -118,11 +119,15 @@ ARDUSUB_MODES = {
     7: "Circle", 9: "Surface", 16: "PosHold", 19: "Manual",
     20: "Motor Detect", 21: "SurfTrak"
 }
-# ArduRover flight mode numbers -> display name
+# ArduRover flight mode numbers -> display name (Rover/mode.h)
 ARDUROVER_MODES = {
-    0: "Manual", 1: "Acro", 2: "Steering", 3: "Hold", 4: "Loiter",
-    5: "Follow", 6: "Simple", 7: "Auto", 8: "RTL", 9: "SmartRTL",
-    10: "Guided", 11: "Initializing"
+    0: "Manual", 1: "Acro", 3: "Steering", 4: "Hold", 5: "Loiter", 6: "Follow", 7: "Simple",
+    8: "Dock", 9: "Circle", 10: "Auto", 11: "RTL", 12: "SmartRTL", 15: "Guided", 16: "Initializing"
+}
+# The table before v3 numbered Rover modes wrongly: those names -> the mode number they were counted for
+ARDUROVER_MODES_PRE_V3 = {
+    "Manual": 0, "Acro": 1, "Steering": 2, "Hold": 3, "Loiter": 4, "Follow": 5, "Simple": 6,
+    "Auto": 7, "RTL": 8, "SmartRTL": 9, "Guided": 10, "Initializing": 11
 }
 
 app = Flask(__name__, static_folder='static')
@@ -169,7 +174,7 @@ REGISTER_SERVICE = {
     "description": "Track vehicle usage statistics, armed time, battery swaps, and maintenance history with beautiful visualizations",
     "icon": "mdi-counter",
     "company": "Blue Robotics",
-    "version": "2.0.1",
+    "version": "2.0.2",
     "webpage": "https://github.com/vshie/Odometer",
     "api": "https://github.com/bluerobotics/BlueOS-docker",
     "extras": {"cockpit": "/cockpit_extras.json"}
@@ -299,6 +304,7 @@ class OdometerService:
         self._auto_populate_vehicle_name()
         self.close_previous_session_on_startup()
         self.migrate_energy_history()
+        self.migrate_rover_modes()
         self._refresh_hard_use()
         self.detect_startup()
         
@@ -1030,11 +1036,11 @@ class OdometerService:
             schema = json.loads(SCHEMA_FILE.read_text()) if SCHEMA_FILE.exists() else {}
         except (OSError, ValueError):
             schema = {}
-        if schema.get('schema_version', 1) >= SCHEMA_VERSION:
+        if schema.get('schema_version', 1) >= 2:
             return
 
         legacy = [i for i, m in enumerate(self.missions) if m.get('wh') is None]
-        record = {'schema_version': SCHEMA_VERSION, 'migrated_at': datetime.datetime.now(timezone.utc).isoformat()}
+        record = {'schema_version': 2, 'migrated_at': datetime.datetime.now(timezone.utc).isoformat()}
         if legacy:
             backup_dir = DATA_DIR / f"backup-v1-{datetime.datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"
             backup_dir.mkdir(exist_ok=True)
@@ -1077,6 +1083,35 @@ class OdometerService:
             record.update({'backup': backup_dir.name, 'legacy_sessions': len(legacy),
                            'ah_corrected_sessions': corrected, 'lifetime_wh': lifetime_wh})
         _atomic_write_json(SCHEMA_FILE, record)
+
+    def migrate_rover_modes(self) -> None:
+        """One-time (schema v3) rename of an ArduRover vehicle's mode minutes, which were recorded under an ArduRover
+        mode table with the wrong numbers (e.g. AUTO, mode 10, was counted as "Guided")."""
+        try:
+            schema = json.loads(SCHEMA_FILE.read_text()) if SCHEMA_FILE.exists() else {}
+        except (OSError, ValueError):
+            schema = {}
+        if schema.get('schema_version', 1) >= SCHEMA_VERSION:
+            return
+        renamed = {}
+        if self.thruster_stats.get('mav_type') in (MAV_TYPE_GROUND_ROVER, MAV_TYPE_SURFACE_BOAT):
+            with self.stats_lock:
+                fixed = {}
+                for name, minutes in self.stats.get('mode_minutes', {}).items():
+                    number = ARDUROVER_MODES_PRE_V3.get(name)
+                    if number is None and re.fullmatch(r'MODE_\d+', name):
+                        number = int(name[5:])  # A mode the old table had no name for (e.g. Guided, 15)
+                    new = name if number is None else ARDUROVER_MODES.get(number, f"MODE_{number}")
+                    fixed[new] = fixed.get(new, 0) + minutes
+                    if new != name:
+                        renamed[name] = new
+                self.stats['mode_minutes'] = fixed
+            if renamed:
+                self.save_modes()
+                logger.info(f"Renamed ArduRover mode minutes: {renamed}")
+        schema.update({'schema_version': SCHEMA_VERSION, 'rover_modes_renamed': renamed,
+                       'v3_migrated_at': datetime.datetime.now(timezone.utc).isoformat()})
+        _atomic_write_json(SCHEMA_FILE, schema)
 
     def cleanup_csv(self):
         """Clean up the CSV file by removing bad rows and ensuring proper format"""

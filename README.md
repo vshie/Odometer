@@ -36,7 +36,7 @@ To install Odometer manually from the BlueOS Extension Manager, choose **Install
 
 ```text
 Image: vshie/blueos-odometer
-Tag: 2.0.1
+Tag: 2.0.2
 ```
 
 (Use the `beta` tag for the latest development build.)
