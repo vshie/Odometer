@@ -12,6 +12,7 @@ The BlueOS Odometer Extension tracks your vehicle's usage stats and maintenance 
 - **Thruster Duty Cycle**: Average throttle per thruster while armed
 - **Battery Monitoring**: Records battery voltage and detects battery swaps
 - **Maintenance Log**: Add and track repair, replacement, and maintenance events, plus BlueOS Self Test runs imported automatically
+- **Sea State** (boats): wave height and period estimated from the autopilot's own logs, filled into the per-minute log and each trip
 - **Data Export**: Download all collected data as CSV files, or a PDF report
 - **Cockpit Widget**: Session distance, total hours and lifetime energy at a glance
 
@@ -21,9 +22,9 @@ The page is laid out like an instrument panel, with a **Night** (backlit dash) a
 
 - **Header:** vehicle name and autopilot system ID, plus tell-tale lamps for link, armed, low voltage (3.2 V/cell for 4S or 6S packs), hard use (this session) and GPS fix.
 - **Cluster:** battery volts (4S/6S maximum marks and low-voltage zones), current, CPU temperature and share of time armed, with mechanical counters for total hours, this session and armed hours. Gauges update every few seconds.
-- **Scope:** battery volts, CPU temperature and speed (boats) or depth (ROVs) over this session, the last 24 hours or 7 days. Hover or touch for values.
+- **Scope:** battery volts, CPU temperature and speed (boats) or depth (ROVs) over this session, the last 24 hours or 7 days, plus wave height on a boat once some has been estimated (CH4). Hover or touch for values.
 - **Time in mode**, **motor/thruster run hours** with average throttle, devices, lifetime energy, distance and battery swaps.
-- **Trip log:** one row per session, with CSV export of the full per-minute log, a PDF report, and delete/clear.
+- **Trip log:** one row per session (with sea state on a boat), with CSV export of the full per-minute log, a PDF report, and delete/clear.
 - **Service record:** filter by type (all records by default); pick a type to add one, optionally resetting motor run hours. Records can be re-dated or deleted, and exported as CSV.
 
 ## Installation
@@ -54,7 +55,8 @@ Copy and paste this permissions JSON when BlueOS asks for extension permissions:
     "CpuQuota": 100000,
     "Binds": [
       "/usr/blueos/extensions/odometer/data:/app/data",
-      "/usr/blueos/extensions/odometer/logs:/app/logs"
+      "/usr/blueos/extensions/odometer/logs:/app/logs",
+      "/root/.config/blueos/ardupilot-manager/firmware/logs:/app/autopilot_logs:ro"
     ],
     "ExtraHosts": ["host.docker.internal:host-gateway"],
     "PortBindings": {
@@ -122,6 +124,28 @@ A session is flagged as hard use when either:
 Older sessions, recorded before throttle time was tracked, are judged on peak current alone. The flags on recorded sessions are re-evaluated whenever the rule or the vehicle type changes. The UI shows position grids to correlate numbers with physical layout (e.g. vertical vs horizontal thrusters for ROVs, port/starboard for boats).
 
 Accessories (added via **Add Device**) accrue run time whenever their output differs from their configured **Off PWM** (default 1100 us, typical for lights; use 1500 for a gripper).
+
+### Sea State (boats)
+
+On an ArduRover boat, the extension reads the autopilot's dataflash logs (`.BIN`, mounted read-only from BlueOS) once
+each has been closed for an hour, and estimates the sea state for every minute the boat spent in **AUTO**:
+
+- **How:** earth-frame vertical acceleration from the IMU (rotated with the logged roll and pitch), band-passed to
+  1–12.5 s periods and integrated twice to heave. **Hs** (significant wave height) is 4 × the standard deviation of heave
+  over a 20-minute window; **Tp** is the peak of the heave spectrum. Roll rms is recorded alongside.
+- **Only AUTO:** a boat running a mission holds a steady course and speed. Manual driving, docking and handling ashore
+  would read as waves, so those minutes are left blank.
+- **Where it goes:** the `sea_hs_m`, `sea_tp_s` and `roll_rms_deg` columns of `odometer.csv` for the matching minutes
+  (matched by GPS time, and only where the odometer also saw the vehicle armed), the trip log's SEA column (median Hs
+  and Tp over the trip's AUTO time; "NO AUTO" if it had none), CH4 on the scope, and the PDF report.
+- **Backfill:** every log already on the vehicle is processed on first run, oldest first. Processed logs are recorded in
+  `sea_state_logs.json` and done again only if they change. Progress is under `sea_state` in `/stats`.
+
+It is an estimate from a small boat, not a wave buoy: the method's results have matched conditions seen on the water,
+but it hasn't been calibrated against a buoy at the same spot. While under way, Tp is the period at which the boat meets
+the waves rather than the true wave period. Swell longer than 12.5 s is filtered out: double integration turns slow
+attitude and IMU drift into large false "swell", and a wider band read well above what was really there. Body-frame
+AccZ alone reads high on a rolling day (roll leaks into it as false heave), which is why the attitude is used.
 
 ### Maintenance Logging
 

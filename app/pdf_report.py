@@ -34,6 +34,14 @@ def _fmt_dist(meters: float) -> str:
     return f"{meters:.0f} m"
 
 
+def _fmt_sea(session: Dict) -> str:
+    """Median wave height and period over the session's AUTO time, e.g. '0.4 m 16 s'."""
+    hs, tp = session.get("sea_hs_med"), session.get("sea_tp_med")
+    if hs is None:
+        return "no AUTO" if session.get("sea_checked") else "-"
+    return f"{hs:.1f} m {tp:.0f} s" if tp else f"{hs:.1f} m"
+
+
 def _fmt_iso(iso_str: Optional[str]) -> str:
     if not iso_str:
         return "-"
@@ -133,7 +141,9 @@ def generate_report(
     all_sessions.extend([{**m, "status": "Done"} for m in missions])
     if all_sessions:
         story.append(Paragraph("Usage Sessions", heading_style))
-        rows = [["Start", "End", "Start V", "End V", "Ah", "Dist", "Max A", "Max m/s", "Hard use"]]
+        # Sea state (boats, from the autopilot logs) only once there is some
+        show_sea = any(s.get("sea_checked") for s in all_sessions)
+        rows = [["Start", "End", "Start V", "End V", "Ah", "Dist", "Max A", "Max m/s", "Hard use"] + (["Sea"] if show_sea else [])]
         for s in all_sessions:
             start_iso = s.get("start_time")
             end_iso = s.get("end_time")
@@ -151,8 +161,9 @@ def generate_report(
                 f"{s.get('max_current_a', 0):.2f}" if s.get("max_current_a") else "-",
                 f"{s.get('max_speed', 0):.2f}" if s.get("max_speed") else "-",
                 "Yes" if s.get("hard_use") else "-",
-            ])
-        t = Table(rows, colWidths=[1.2 * inch, 1.2 * inch, 0.5 * inch, 0.5 * inch, 0.45 * inch, 0.55 * inch, 0.45 * inch, 0.5 * inch, 0.45 * inch])
+            ] + ([_fmt_sea(s)] if show_sea else []))
+        widths = [1.2 * inch, 1.2 * inch, 0.5 * inch, 0.5 * inch, 0.45 * inch, 0.55 * inch, 0.45 * inch, 0.5 * inch, 0.45 * inch]
+        t = Table(rows, colWidths=widths + ([0.7 * inch] if show_sea else []))
         t.setStyle(TableStyle([
             ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
             ("BACKGROUND", (0, 0), (-1, 0), colors.lightgrey),

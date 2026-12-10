@@ -235,6 +235,7 @@ body {
 .crt .osd.top { top: 2.5%; } .crt .osd.bottom { bottom: 1.5%; }
 .crt .osd .ch2 { color: #ffd27a; text-shadow: 0 0 6px rgba(255,190,80,.8); }
 .crt .osd .ch3 { color: #8fd6ff; text-shadow: 0 0 6px rgba(110,200,255,.8); }
+.crt .osd .ch4 { color: #ff9ad5; text-shadow: 0 0 6px rgba(255,120,200,.8); }
 
 .controls { display: grid; gap: 16px; align-content: start; justify-items: center; }
 .knob-block { display: grid; justify-items: center; gap: 6px; }
@@ -251,6 +252,7 @@ body {
     background: radial-gradient(circle at 40% 35%, #6b6f76, #2a2c30 70%); box-shadow: inset 0 1px 1px rgba(255,255,255,.2); }
 .knob::after { content: ''; position: absolute; left: 34px; top: 6px; width: 4px; height: 20px; border-radius: 2px; background: #f2efe6; }
 .buttons { display: flex; gap: 8px; }
+.buttons.four { display: grid; grid-template-columns: repeat(2, auto); column-gap: 18px; row-gap: 10px; }
 .pbtn { display: grid; justify-items: center; gap: 4px; cursor: pointer; user-select: none; }
 .pbtn b { width: 38px; height: 26px; border-radius: 4px; display: block;
     background: linear-gradient(180deg, #4b4e53, #2a2c30); box-shadow: 0 3px 0 #111, 0 4px 6px rgba(0,0,0,.5); transition: transform .08s, box-shadow .08s; }
@@ -258,6 +260,8 @@ body {
 .pbtn.on.g b { background: linear-gradient(180deg, #2f6b45, #1c4029); box-shadow: 0 1px 0 #111, 0 0 10px rgba(61,255,122,.35); }
 .pbtn.on.a b { background: linear-gradient(180deg, #7a5a1f, #4b3612); box-shadow: 0 1px 0 #111, 0 0 10px rgba(255,190,80,.35); }
 .pbtn.on.c b { background: linear-gradient(180deg, #1f5a7a, #12364b); box-shadow: 0 1px 0 #111, 0 0 10px rgba(110,200,255,.35); }
+.pbtn.on.m b { background: linear-gradient(180deg, #7a1f5a, #4b1236); box-shadow: 0 1px 0 #111, 0 0 10px rgba(255,120,200,.35); }
+.pbtn[hidden] { display: none; }
 .pbtn span { font-size: 10px; font-weight: 600; letter-spacing: .06em; color: var(--ink-dim); white-space: nowrap; }
 .scope-note { font-size: 12px; color: var(--ink-dim); text-align: center; line-height: 1.3; }
 
@@ -377,7 +381,7 @@ body {
         <div class="crt-bezel">
             <div class="crt" id="crt">
                 <canvas id="scope"></canvas>
-                <div class="osd top"><span id="osd-ch1"></span><span class="ch2" id="osd-ch2"></span><span class="ch3" id="osd-ch3"></span><span id="osd-time"></span></div>
+                <div class="osd top"><span id="osd-ch1"></span><span class="ch2" id="osd-ch2"></span><span class="ch3" id="osd-ch3"></span><span class="ch4" id="osd-ch4"></span><span id="osd-time"></span></div>
                 <div class="osd bottom"><span id="osd-cursor">HOVER OR TOUCH FOR VALUES</span><span id="osd-label"></span></div>
                 <div class="scan"></div>
                 <div class="glass"></div>
@@ -390,13 +394,14 @@ body {
             </div>
             <div class="knob-block">
                 <div class="legend">Channels</div>
-                <div class="buttons">
+                <div class="buttons" id="ch-buttons">
                     <div class="pbtn g on" id="btn-ch1"><b></b><span>CH1 VOLTS</span></div>
                     <div class="pbtn a on" id="btn-ch2"><b></b><span>CH2 CPU °C</span></div>
                     <div class="pbtn c on" id="btn-ch3"><b></b><span id="ch3-name">CH3 SPEED</span></div>
+                    <div class="pbtn m on" id="btn-ch4" hidden><b></b><span>CH4 SEA</span></div>
                 </div>
             </div>
-            <div class="scope-note">Logged once a minute. CH3 is speed on a boat, depth on an ROV.</div>
+            <div class="scope-note">Logged once a minute. CH3 is speed on a boat, depth on an ROV.<span id="ch4-note" hidden> CH4 is wave height (Hs) in AUTO, read from the autopilot's logs about an hour later.</span></div>
         </div>
     </div>
 
@@ -625,7 +630,7 @@ function odometer(el, { value, digits, decimals, label, unit, big }) {
 
 /* ---------- Oscilloscope ---------- */
 const TIMEBASES = ['SESSION', '24H', '7D'];
-const scope = { range: TIMEBASES.includes(PARAMS.get('range')) ? PARAMS.get('range') : 'SESSION', ch1: true, ch2: true, ch3: true, anim: 0, cursorX: null };
+const scope = { range: TIMEBASES.includes(PARAMS.get('range')) ? PARAMS.get('range') : 'SESSION', ch1: true, ch2: true, ch3: true, ch4: true, anim: 0, cursorX: null };
 function niceStep(span, divs) {
     const raw = span / divs, mag = 10 ** Math.floor(Math.log10(raw));
     for (const m of [1, 2, 5, 10]) if (raw <= m * mag) return m * mag;
@@ -664,22 +669,28 @@ function drawScope(progress = 1) {
     if (pts.length < 2) {
         g.font = `${fs * 1.4}px 'Roboto Mono', monospace`; g.textAlign = 'center'; g.fillStyle = 'rgba(125, 255, 168, 0.75)';
         g.fillText(series ? 'NO SIGNAL · NOT ENOUGH DATA YET' : 'ACQUIRING…', pad.l + gw / 2, pad.t + gh / 2 - fs);
-        ['ch1', 'ch2', 'ch3', 'time'].forEach(k => $(`osd-${k}`).textContent = '');
+        ['ch1', 'ch2', 'ch3', 'ch4', 'time'].forEach(k => $(`osd-${k}`).textContent = '');
         return;
     }
     const t0 = pts[0][0], t1 = Math.max(pts[pts.length - 1][0], t0 + 60);
     const tDiv = (t1 - t0) / X;
-    // Channels: each gets its own band of the screen and scale, so three traces stay readable.
-    // CH3 is depth on an ROV (drawn downward) or speed on a boat.
+    // Channels: each gets its own band of the screen and scale, so the traces stay readable.
+    // CH3 is depth on an ROV (drawn downward) or speed on a boat. CH4, a boat's wave height, appears once the
+    // autopilot logs have filled some in; the screen is then split four ways instead of three.
     const isSub = series.vehicle_type === 'sub';
+    const hasSea = !isSub && pts.some(p => p[4] != null);
+    const half = hasSea ? 1 : 1.5;  // Half-height of a channel's band, in divisions
+    const offs = hasSea ? [3, 1, -1, -3] : [2.5, 0, -2.5];
     const CH = [
-        { on: scope.ch1, idx: 1, name: 'CH1', unit: 'V', fixed: 2, off: 2.5, side: 'l', sign: 1,
+        { on: scope.ch1, idx: 1, name: 'CH1', unit: 'V', fixed: 2, off: offs[0], side: 'l', sign: 1,
           rgb: '90, 255, 150', core: '#e8fff0', label: '#7dffa8', valid: v => v > 0 },
-        { on: scope.ch2, idx: 2, name: 'CH2', unit: '°C', fixed: 1, off: 0, side: 'r', sign: 1,
+        { on: scope.ch2, idx: 2, name: 'CH2', unit: '°C', fixed: 1, off: offs[1], side: 'r', sign: 1,
           rgb: '255, 196, 90', core: '#fff4dc', label: '#ffd27a', valid: v => v > 0 },
-        { on: scope.ch3, idx: 3, name: 'CH3', unit: isSub ? 'm' : 'm/s', fixed: isSub ? 1 : 2, off: -2.5, side: 'l', sign: isSub ? -1 : 1,
+        { on: scope.ch3, idx: 3, name: 'CH3', unit: isSub ? 'm' : 'm/s', fixed: isSub ? 1 : 2, off: offs[2], side: 'l', sign: isSub ? -1 : 1,
           rgb: '110, 200, 255', core: '#e6f6ff', label: '#8fd6ff', valid: v => v != null && v >= 0 },
     ];
+    if (hasSea) CH.push({ on: scope.ch4, idx: 4, name: 'CH4', unit: 'm', fixed: 2, off: offs[3], side: 'r', sign: 1,
+                          rgb: '255, 120, 200', core: '#ffe6f5', label: '#ff9ad5', valid: v => v != null && v >= 0 });
     const chan = (vals, divs, off) => {
         const lo = Math.min(...vals), hi = Math.max(...vals);
         const step = niceStep(Math.max(hi - lo, 0.2), divs);
@@ -687,12 +698,12 @@ function drawScope(progress = 1) {
         const frac = off - Math.floor(off);
         let center = (Math.round((lo + hi) / 2 / step - frac) + frac) * step;
         // Volts, °C, speed and depth are never negative: don't let the band's bottom line go below zero
-        while (lo >= 0 && center - 1.5 * step < -1e-9) center += step;
+        while (lo >= 0 && center - half * step < -1e-9) center += step;
         return { step, center };
     };
     for (const ch of CH) {
         const vals = pts.map(p => p[ch.idx]).filter(ch.valid).map(v => ch.sign * v);
-        ch.c = vals.length ? chan(vals, 2.6, ch.off) : null;
+        ch.c = vals.length ? chan(vals, 2 * half - 0.4, ch.off) : null;
     }
     const xOf = t => pad.l + (t - t0) / (t1 - t0) * gw;
     const yOf = (v, ch) => pad.t + gh / 2 - ((ch.sign * v - ch.c.center) / ch.c.step + ch.off) * gh / Y;
@@ -704,7 +715,7 @@ function drawScope(progress = 1) {
     for (const ch of active) {
         g.fillStyle = ch.label; g.textAlign = ch.side === 'l' ? 'right' : 'left';
         const x = ch.side === 'l' ? pad.l - 6 : pad.l + gw + 6;
-        const kTop = Math.floor(ch.off + 1.5), kBot = Math.ceil(ch.off - 1.5);
+        const kTop = Math.floor(ch.off + half), kBot = Math.ceil(ch.off - half);
         for (let k = kTop; k >= kBot; k--) {
             if (Math.abs(k) > Y / 2) continue;
             const v = ch.sign * (ch.c.center + (k - ch.off) * ch.c.step);
@@ -801,6 +812,7 @@ function drawScope(progress = 1) {
     for (const ch of CH) {
         $(`osd-${ch.name.toLowerCase()}`).textContent = ch.on && ch.c ? `${ch.name} ${ch.c.step}${ch.unit}/div` : `${ch.name} OFF`;
     }
+    if (!hasSea) $('osd-ch4').textContent = '';
     $('osd-time').textContent = `M ${fmtDiv(tDiv)}/div`;
 }
 function sweep() {
@@ -818,7 +830,12 @@ function sweep() {
 async function loadSeries(range, animate) {
     try {
         S.series[range] = (await api(`api/timeseries?range=${range}`)).data;
-        $('ch3-name').textContent = S.series[range].vehicle_type === 'sub' ? 'CH3 DEPTH' : 'CH3 SPEED';
+        const isSub = S.series[range].vehicle_type === 'sub';
+        $('ch3-name').textContent = isSub ? 'CH3 DEPTH' : 'CH3 SPEED';
+        // CH4 (wave height) only on a boat that's estimating sea state
+        const sea = !isSub && !!(S.stats && S.stats.sea_state && S.stats.sea_state.enabled);
+        $('btn-ch4').hidden = $('ch4-note').hidden = !sea;
+        $('ch-buttons').classList.toggle('four', sea);
     } catch (e) {
         console.warn('Scope data:', e);
     }
@@ -957,11 +974,24 @@ function sessionWh(m) {
     const volts = [m.start_voltage, m.end_voltage].filter(v => v > 1 && v < 65);
     return volts.length && m.total_ah ? m.total_ah * volts.reduce((a, b) => a + b) / volts.length : 0;
 }
+function seaCell(m) {
+    if (m.sea_hs_med != null) {
+        const tp = m.sea_tp_med ? ` · ${Math.round(m.sea_tp_med)}s` : '';
+        const title = `Median wave height ${m.sea_hs_med.toFixed(2)} m (peak ${(m.sea_hs_max ?? m.sea_hs_med).toFixed(2)} m)` +
+                      `${m.sea_tp_med ? `, period ${m.sea_tp_med.toFixed(1)} s` : ''}, over this trip's time in AUTO`;
+        return `<td class="num" title="${title}">${m.sea_hs_med.toFixed(1)}m${tp}</td>`;
+    }
+    return m.sea_checked
+        ? '<td class="num" title="No time in AUTO in this trip: sea state is only estimated while running a mission">NO AUTO</td>'
+        : '<td class="num" title="Fills in from the autopilot log about an hour after it closes">·</td>';
+}
 function renderTrips() {
     const data = S.missions;
     if (!data) return;
     const cur = data.current_mission && data.current_mission.start_time ? [{ ...data.current_mission, isCurrent: true, hard_use: S.stats && S.stats.session_hard_use }] : [];
     const done = [...data.completed_missions].sort((a, b) => parseTime(b.start_time) - parseTime(a.start_time));
+    // SEA column on a boat estimating sea state, or once any trip has it
+    const showSea = !!(S.stats && S.stats.sea_state && S.stats.sea_state.enabled) || done.some(m => m.sea_checked);
     const rows = [...cur, ...done].map(m => {
         const d = parseTime(m.start_time), end = m.isCurrent ? new Date() : parseTime(m.end_time);
         const mins = Math.max(0, Math.round((end - d) / 60000));
@@ -975,9 +1005,9 @@ function renderTrips() {
         const hard = m.hard_use ? `<span class="flag" title="Peak ${(m.max_current_a || 0).toFixed(1)} A">*HARD</span>` : '';
         const del = m.isCurrent ? '' : `<button class="del" data-start="${esc(m.start_time)}" title="Delete this session">✕</button>`;
         return `<tr><td>${date}</td><td>${time}</td><td class="num">${dur}</td><td class="num">${wh ? wh.toFixed(1) : '--'}</td>
-                <td class="num">${volts}</td><td class="num">${km ? km.toFixed(2) : '--'}</td><td>${flag}${hard}</td><td>${del}</td></tr>`;
+                <td class="num">${volts}</td><td class="num">${km ? km.toFixed(2) : '--'}</td>${showSea ? seaCell(m) : ''}<td>${flag}${hard}</td><td>${del}</td></tr>`;
     }).join('');
-    $('trips').innerHTML = `<thead><tr><th>DATE</th><th>START</th><th class="num">DUR</th><th class="num">WH</th><th class="num">VOLTS</th><th class="num">KM</th><th></th><th></th></tr></thead><tbody>${rows}</tbody>`;
+    $('trips').innerHTML = `<thead><tr><th>DATE</th><th>START</th><th class="num">DUR</th><th class="num">WH</th><th class="num">VOLTS</th><th class="num">KM</th>${showSea ? '<th class="num" title="Sea state in AUTO: median significant wave height and peak period, from the autopilot log">SEA</th>' : ''}<th></th><th></th></tr></thead><tbody>${rows}</tbody>`;
     $('trips').querySelectorAll('button.del').forEach(b => b.onclick = async () => {
         if (!confirm('Delete this session from the trip log?')) return;
         try { await api('missions/delete', { start_time: b.dataset.start }); toast('Session deleted'); loadMissions(); }
@@ -1057,7 +1087,7 @@ crt.addEventListener('mouseleave', () => { scope.cursorX = null; $('osd-cursor')
 const touchCursor = e => { scope.cursorX = e.touches[0].clientX - crt.getBoundingClientRect().left; drawScope(1); };
 crt.addEventListener('touchstart', touchCursor, { passive: true });
 crt.addEventListener('touchmove', touchCursor, { passive: true });
-for (const n of [1, 2, 3]) {
+for (const n of [1, 2, 3, 4]) {
     $(`btn-ch${n}`).onclick = () => { scope[`ch${n}`] = !scope[`ch${n}`]; $(`btn-ch${n}`).classList.toggle('on', scope[`ch${n}`]); sweep(); };
 }
 window.addEventListener('resize', () => drawScope(1));

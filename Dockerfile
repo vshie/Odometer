@@ -39,6 +39,7 @@ RUN pip install --no-cache-dir \
     requests==2.31.0 \
     websockets \
     reportlab>=4.0.0 \
+    numpy \
     --extra-index-url https://www.piwheels.org/simple
 
 EXPOSE 80/tcp
@@ -59,7 +60,7 @@ LABEL permissions='\
   "HostConfig": {\
     "CpuPeriod": 100000,\
     "CpuQuota": 100000,\
-    "Binds":["/usr/blueos/extensions/odometer/data:/app/data", "/usr/blueos/extensions/odometer/logs:/app/logs"],\
+    "Binds":["/usr/blueos/extensions/odometer/data:/app/data", "/usr/blueos/extensions/odometer/logs:/app/logs", "/root/.config/blueos/ardupilot-manager/firmware/logs:/app/autopilot_logs:ro"],\
     "ExtraHosts": ["host.docker.internal:host-gateway"],\
     "PortBindings": {\
       "80/tcp": [\
