@@ -3,7 +3,7 @@
     "description": "Track vehicle usage statistics, armed time, battery swaps, and maintenance history with beautiful visualizations",
     "icon": "mdi-counter",
     "company": "Blue Robotics",
-    "version": "2.0.2",
+    "version": "2.1.0-beta.1",
     "webpage": "https://github.com/vshie/Odometer",
     "api": "https://github.com/bluerobotics/BlueOS-docker",
     "extras": {"cockpit": "/cockpit_extras.json"}
