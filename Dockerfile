@@ -22,14 +22,23 @@ COPY app /app
 # Create directories for storing data and logs
 RUN mkdir -p /app/data /app/logs
 
-# Bundle the UI's fonts (Roboto Condensed + Roboto Mono) so it works offline; the UI itself has no other dependencies
+# Bundle the UI's fonts (Roboto Condensed + Roboto Mono) so it works offline; the UI itself has no other dependencies.
+# Each font is retried, then fetched from a second CDN, and any font that still can't be fetched fails the build
+# (a CDN outage once failed a release build; a failure inside a for loop used to be silently skipped).
 RUN mkdir -p /app/static/vendor/fonts \
+    && fetch() { \
+         for cdn in https://cdn.jsdelivr.net/npm https://unpkg.com; do \
+           curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --connect-timeout 10 \
+                -o "/app/static/vendor/fonts/$2.woff2" "$cdn/@fontsource/$1@5.2.8/files/$2.woff2" && return 0; \
+         done; \
+         echo "Could not fetch font $2" >&2; return 1; \
+       } \
     && for f in roboto-condensed-latin-400-normal roboto-condensed-latin-500-normal roboto-condensed-latin-600-normal \
                 roboto-condensed-latin-700-normal; do \
-         curl -fsSL -o "/app/static/vendor/fonts/$f.woff2" "https://cdn.jsdelivr.net/npm/@fontsource/roboto-condensed@5.2.8/files/$f.woff2"; \
+         fetch roboto-condensed "$f" || exit 1; \
        done \
     && for f in roboto-mono-latin-400-normal roboto-mono-latin-500-normal; do \
-         curl -fsSL -o "/app/static/vendor/fonts/$f.woff2" "https://cdn.jsdelivr.net/npm/@fontsource/roboto-mono@5.2.8/files/$f.woff2"; \
+         fetch roboto-mono "$f" || exit 1; \
        done
 
 # Install Python dependencies with pinned versions for compatibility
