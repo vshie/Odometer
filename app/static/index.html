@@ -297,6 +297,7 @@ body {
 .printout td { padding: 3px 6px; white-space: nowrap; }
 .printout tbody tr:nth-child(4n+1), .printout tbody tr:nth-child(4n+2) { background: var(--paper-band); }
 .printout .num { text-align: right; }
+.printout .swell { font-size: 11px; opacity: .65; }
 .printout .flag { color: #b5321c; }
 .printout .now { color: #1d6b35; font-weight: 500; }
 .printout .del { border: 0; background: none; color: rgba(0,0,0,.35); cursor: pointer; font: inherit; padding: 0 2px; }
@@ -798,6 +799,8 @@ function drawScope(progress = 1) {
                 g.beginPath(); g.arc(xOf(best[0]), yOf(v, ch), 3.2, 0, Math.PI * 2); g.fill(); g.shadowBlur = 0;
             }
             lines.push([`${ch.name}  ${ch.valid(v) ? v.toFixed(ch.fixed) + ' ' + ch.unit : '--'}`, ch.label]);
+            // CH4's GPS + IMU figure including long swell, where there is one
+            if (ch.name === 'CH4' && best[5] != null) lines.push([`  +SWELL ${best[5].toFixed(2)} m`, ch.label]);
         }
         g.font = `${fs}px 'Roboto Mono', monospace`; g.textAlign = 'left'; g.textBaseline = 'top';
         const bw = Math.max(...lines.map(l => g.measureText(l[0]).width)) + 18, bh = lines.length * fs * 1.4 + 10;
@@ -976,10 +979,20 @@ function sessionWh(m) {
 }
 function seaCell(m) {
     if (m.sea_hs_med != null) {
-        const tp = m.sea_tp_med ? ` · ${Math.round(m.sea_tp_med)}s` : '';
+        // Mean period (Tm02) when there is one: steadier than the peak period from window to window
+        const period = m.sea_tm02_med || m.sea_tp_med;
+        const per = period ? ` · ${Math.round(period)}s` : '';
+        const swell = m.sea_hs_swell_med != null && m.sea_hs_swell_med >= m.sea_hs_med + 0.05;
         const title = `Median wave height ${m.sea_hs_med.toFixed(2)} m (peak ${(m.sea_hs_max ?? m.sea_hs_med).toFixed(2)} m)` +
-                      `${m.sea_tp_med ? `, period ${m.sea_tp_med.toFixed(1)} s` : ''}, over this trip's time in AUTO`;
-        return `<td class="num" title="${title}">${m.sea_hs_med.toFixed(1)}m${tp}</td>`;
+                      `${m.sea_tm02_med ? `, mean period ${m.sea_tm02_med.toFixed(1)} s` : ''}` +
+                      `${m.sea_tp_med ? `, peak period ${m.sea_tp_med.toFixed(1)} s` : ''}, over this trip's time in AUTO (IMU).` +
+                      (m.sea_hs_swell_med != null
+                          ? ` Including long swell (GPS + IMU): ${m.sea_hs_swell_med.toFixed(2)} m` +
+                            `${m.sea_tp_swell_med ? ` at ${m.sea_tp_swell_med.toFixed(1)} s` : ''}.`
+                          : ' No swell figure: GPS height didn\'t track the waves closely enough to add it.');
+        const swellLine = swell
+            ? `<div class="swell">swell ${m.sea_hs_swell_med.toFixed(1)}m${m.sea_tp_swell_med ? ` ${Math.round(m.sea_tp_swell_med)}s` : ''}</div>` : '';
+        return `<td class="num" title="${title}">${m.sea_hs_med.toFixed(1)}m${per}${swellLine}</td>`;
     }
     return m.sea_checked
         ? '<td class="num" title="No time in AUTO in this trip: sea state is only estimated while running a mission">NO AUTO</td>'

@@ -35,11 +35,17 @@ def _fmt_dist(meters: float) -> str:
 
 
 def _fmt_sea(session: Dict) -> str:
-    """Median wave height and period over the session's AUTO time, e.g. '0.4 m 16 s'."""
-    hs, tp = session.get("sea_hs_med"), session.get("sea_tp_med")
+    """Median wave height and mean period over the session's AUTO time, e.g. '0.3 m 5 s', with the GPS + IMU figure
+    including long swell on a second line when it adds to it."""
+    hs = session.get("sea_hs_med")
     if hs is None:
         return "no AUTO" if session.get("sea_checked") else "-"
-    return f"{hs:.1f} m {tp:.0f} s" if tp else f"{hs:.1f} m"
+    period = session.get("sea_tm02_med") or session.get("sea_tp_med")
+    text = f"{hs:.1f} m {period:.0f} s" if period else f"{hs:.1f} m"
+    swell, tp_swell = session.get("sea_hs_swell_med"), session.get("sea_tp_swell_med")
+    if swell is not None and swell >= hs + 0.05:
+        text += f"\nswell {swell:.1f} m" + (f" {tp_swell:.0f} s" if tp_swell else "")
+    return text
 
 
 def _fmt_iso(iso_str: Optional[str]) -> str:
@@ -162,8 +168,12 @@ def generate_report(
                 f"{s.get('max_speed', 0):.2f}" if s.get("max_speed") else "-",
                 "Yes" if s.get("hard_use") else "-",
             ] + ([_fmt_sea(s)] if show_sea else []))
-        widths = [1.2 * inch, 1.2 * inch, 0.5 * inch, 0.5 * inch, 0.45 * inch, 0.55 * inch, 0.45 * inch, 0.5 * inch, 0.45 * inch]
-        t = Table(rows, colWidths=widths + ([0.7 * inch] if show_sea else []))
+        if show_sea:
+            # Narrower dates make room for two-line sea cells ("swell ...") within the 6.5 in text width
+            widths = [0.95, 0.95, 0.5, 0.5, 0.45, 0.55, 0.45, 0.55, 0.6, 1.0]
+        else:
+            widths = [1.2, 1.2, 0.5, 0.5, 0.45, 0.55, 0.45, 0.5, 0.45]
+        t = Table(rows, colWidths=[w * inch for w in widths])
         t.setStyle(TableStyle([
             ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
             ("BACKGROUND", (0, 0), (-1, 0), colors.lightgrey),

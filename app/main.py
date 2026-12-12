@@ -62,6 +62,7 @@ AUTOPILOT_LOGS_DIR = Path('/app/autopilot_logs')
 SEA_STATE_LEDGER = DATA_DIR / 'sea_state_logs.json'  # Logs already processed: {name: {size, mtime, status, ...}}
 SEA_STATE_INTERVAL = 600  # Look for newly closed logs every 10 minutes
 SEA_STATE_LOG_AGE = 3600  # A log untouched this long (s) is closed
+SEA_STATE_METHOD_VERSION = 2  # Logs processed by an older method are done again (2: Tm02 and GPS + IMU swell)
 CPU_TEMP_PATH = Path('/sys/class/thermal/thermal_zone0/temp')
 DISTANCE_SAMPLE_INTERVAL = 1  # Poll at 1 Hz when armed for distance tracking
 
@@ -101,8 +102,9 @@ TIMESERIES_MAX_POINTS = 400  # Points returned for the scope display
 ODOMETER_ROW_BYTES = 160  # Generous size of an odometer.csv row, to seek near the start of a time range
 ODOMETER_HEADERS = ['timestamp', 'total_minutes', 'armed_minutes', 'disarmed_minutes', 'dive_minutes',
                     'battery_swaps', 'startups', 'voltage', 'depth', 'cpu_temp', 'wh_consumed', 'current_ah',
-                    'total_distance_m', 'time_status', 'sea_hs_m', 'sea_tp_s', 'roll_rms_deg']
-SEA_COLUMNS = ODOMETER_HEADERS[-3:]  # Filled in after the fact from autopilot logs (boats, AUTO mode only)
+                    'total_distance_m', 'time_status', 'sea_hs_m', 'sea_tp_s', 'roll_rms_deg',
+                    'sea_tm02_s', 'sea_hs_swell_m', 'sea_tp_swell_s']
+SEA_COLUMNS = ODOMETER_HEADERS[-6:]  # Filled in after the fact from autopilot logs (boats, AUTO mode only)
 MIN_SPEED_FOR_DISTANCE_MS = 0.2  # Ignore velocity noise below this when integrating distance (good GPS)
 POOR_HDOP = 0.9  # Above this HDOP, GPS velocity noise grows (0.03-0.22 m/s seen at HDOP ~1.0-1.4 on a moored BlueBoat)
 MAX_SPEED_FLOOR_MS = 0.5  # Cap on the HDOP-scaled speed floor
@@ -119,7 +121,9 @@ MISSIONS_HEADERS = ['start_time', 'end_time', 'start_voltage', 'end_voltage',
                     'voltage_min', 'max_pwm_deviation', 'hard_use',
                     'distance_m', 'max_current_a', 'avg_current_a', 'max_speed', 'avg_speed', 'wh',
                     'mav_type', 'high_throttle_s', 'armed_s',
-                    'sea_hs_med', 'sea_hs_max', 'sea_tp_med', 'sea_checked']
+                    'sea_hs_med', 'sea_hs_max', 'sea_tp_med', 'sea_checked',
+                    'sea_tm02_med', 'sea_hs_swell_med', 'sea_tp_swell_med']
+SESSION_SEA_FIELDS = ('sea_hs_med', 'sea_hs_max', 'sea_tp_med', 'sea_tm02_med', 'sea_hs_swell_med', 'sea_tp_swell_med')
 # Hard use: peak current over the vehicle type's limit, or a thruster/motor above HARD_USE_THROTTLE for more
 # than HARD_USE_THROTTLE_SHARE of armed time
 HARD_USE_CURRENT_A = {MAV_TYPE_SUBMARINE: 70.0, MAV_TYPE_GROUND_ROVER: 22.0, MAV_TYPE_SURFACE_BOAT: 22.0}
@@ -460,24 +464,25 @@ class OdometerService:
         except Exception as e:
             logger.error(f"Error upgrading CSV for total_distance_m: {e}")
 
-        # Sea-state columns (appended; every row padded so readers can match rows to the header)
+        # Sea-state columns (appended as they were added; every row padded so readers can match rows to the header)
         try:
             if ODOMETER_CSV.exists():
                 with open(ODOMETER_CSV, 'r', newline='') as f:
                     reader = csv.reader(f)
                     headers = next(reader, [])
-                    if headers and 'sea_hs_m' not in headers:
+                    missing = [c for c in SEA_COLUMNS if c not in headers]
+                    if headers and missing:
                         rows = list(reader)
                         tmp = ODOMETER_CSV.with_name(ODOMETER_CSV.name + '.tmp')
                         with open(tmp, 'w', newline='') as fw:
                             w = csv.writer(fw)
-                            w.writerow(headers + SEA_COLUMNS)
+                            w.writerow(headers + missing)
                             for row in rows:
-                                w.writerow(row + [''] * len(SEA_COLUMNS) if len(row) == len(headers) else row)
+                                w.writerow(row + [''] * len(missing) if len(row) == len(headers) else row)
                             fw.flush()
                             os.fsync(fw.fileno())
                         os.replace(tmp, ODOMETER_CSV)
-                        logger.info("Added sea-state columns to odometer CSV")
+                        logger.info(f"Added sea-state columns to odometer CSV: {missing}")
         except Exception as e:
             logger.error(f"Error upgrading CSV for sea-state columns: {e}")
 
@@ -604,6 +609,10 @@ class OdometerService:
                                         if row[i].strip():
                                             m[key] = float(row[i])
                                     m['sea_checked'] = row[24].strip().lower() == 'true'
+                                if len(row) >= 28:
+                                    for i, key in enumerate(('sea_tm02_med', 'sea_hs_swell_med', 'sea_tp_swell_med'), 25):
+                                        if row[i].strip():
+                                            m[key] = float(row[i])
                                 self.missions.append(m)
                 logger.info(f"Loaded {len(self.missions)} missions from {MISSIONS_CSV}")
             except Exception as e:
@@ -966,7 +975,8 @@ class OdometerService:
             str(m.get('high_throttle_s', 0)),
             str(m.get('armed_s', 0)),
             *('' if m.get(k) is None else str(m[k]) for k in ('sea_hs_med', 'sea_hs_max', 'sea_tp_med')),
-            'true' if m.get('sea_checked') else 'false'
+            'true' if m.get('sea_checked') else 'false',
+            *('' if m.get(k) is None else str(m[k]) for k in ('sea_tm02_med', 'sea_hs_swell_med', 'sea_tp_swell_med'))
         ]
 
     def _rewrite_missions_csv(self) -> None:
@@ -1518,7 +1528,7 @@ class OdometerService:
             'armed_s': float(session.get('armed_s', 0) or 0),
             'high_throttle_s': float(session.get('high_throttle_s', 0) or 0)
         }
-        for key in ('sea_hs_med', 'sea_hs_max', 'sea_tp_med', 'sea_checked'):
+        for key in (*SESSION_SEA_FIELDS, 'sea_checked'):
             if session.get(key) is not None:
                 mission[key] = session[key]
         # A session persisted by a pre-v2 version has no Wh, and its Ah may be inflated: leave both to
@@ -1718,7 +1728,7 @@ class OdometerService:
         # Create row with all fields, converting all values to strings
         # Format: timestamp, total_minutes, armed_minutes, disarmed_minutes, dive_minutes,
         # battery_swaps, startups, voltage, depth, cpu_temp, wh_consumed, current_ah, total_distance_m, time_status,
-        # sea_hs_m, sea_tp_s, roll_rms_deg
+        # sea_hs_m, sea_tp_s, roll_rms_deg, sea_tm02_s, sea_hs_swell_m, sea_tp_swell_s
         row = [
             timestamp,
             str(self.stats['total_minutes']),
@@ -1734,7 +1744,7 @@ class OdometerService:
             str(self.stats['current_mission']['total_ah']),
             str(self.stats.get('total_distance_m', 0.0)),
             time_status + (" (startup)" if startup_detected else ""),
-            '', '', ''  # sea_hs_m, sea_tp_s, roll_rms_deg: filled in from the autopilot log once it's closed
+            *[''] * len(SEA_COLUMNS)  # Sea state: filled in from the autopilot log once it's closed
         ]
         
         with open(ODOMETER_CSV, 'a', newline='') as f:
@@ -2302,7 +2312,9 @@ class OdometerService:
         for path in logs:
             st = path.stat()
             seen = ledger.get(path.name) or {}
-            if now - st.st_mtime >= SEA_STATE_LOG_AGE and (seen.get('size'), seen.get('mtime')) != (st.st_size, int(st.st_mtime)):
+            changed = (seen.get('size'), seen.get('mtime')) != (st.st_size, int(st.st_mtime))
+            outdated = seen.get('method_version', 1) < SEA_STATE_METHOD_VERSION
+            if now - st.st_mtime >= SEA_STATE_LOG_AGE and (changed or outdated):
                 pending.append((st.st_mtime, path, st))
         pending.sort()
         status['logs_pending'] = len(pending)
@@ -2325,13 +2337,19 @@ class OdometerService:
                 'utc_start': result.utc_start, 'utc_end': result.utc_end,
                 'auto_minutes': round(result.auto_minutes, 1), 'rows_updated': rows,
                 'processed_at': datetime.datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                'method_version': SEA_STATE_METHOD_VERSION,
+                # Per AUTO run: whether GPS joined the IMU for the swell figure, which receiver, its lag, coherence
+                'runs': [{'start': round(r.start), 'minutes': round((r.end - r.start) / 60, 1), **(r.gps or {})}
+                         for r in result.runs],
             }
             _atomic_write_json(SEA_STATE_LEDGER, ledger)
             status['logs_pending'] -= 1
             status['logs_processed'] = sum(1 for e in ledger.values() if e.get('status') == 'ok')
             status['last_processed'] = path.name
+            blended = sum(1 for r in result.runs if (r.gps or {}).get('method') == 'blend')
             logger.info(f"Sea state: {path.name} {result.status}, {result.auto_minutes:.0f} AUTO min, "
-                        f"{rows} odometer rows updated ({time.monotonic() - started:.1f} s)")
+                        f"GPS swell on {blended}/{len(result.runs)} runs, {rows} odometer rows updated "
+                        f"({time.monotonic() - started:.1f} s)")
             self.stop_event.wait(2)  # Leave the CPU to the rest of the vehicle between logs
 
     def _apply_sea_state(self, result: 'sea_state.LogSeaState') -> int:
@@ -2371,9 +2389,12 @@ class OdometerService:
                     est = result.at(t.timestamp() - 30)
                     if est is None:
                         continue
-                    hs, tp, roll = est
-                    values[col['sea_hs_m']], values[col['sea_tp_s']], values[col['roll_rms_deg']] = \
-                        f"{hs:.2f}", f"{tp:.1f}", f"{roll:.1f}"
+                    swell = est.hs_swell is not None
+                    for name, value in (('sea_hs_m', f"{est.hs:.2f}"), ('sea_tp_s', f"{est.tp:.1f}"),
+                                        ('roll_rms_deg', f"{est.roll_rms:.1f}"), ('sea_tm02_s', f"{est.tm02:.1f}"),
+                                        ('sea_hs_swell_m', f"{est.hs_swell:.2f}" if swell else ''),
+                                        ('sea_tp_swell_s', f"{est.tp_swell:.1f}" if swell else '')):
+                        values[col[name]] = value
                     lines[i] = _csv_line(values)
                     updated += 1
                 if updated:
@@ -2385,8 +2406,9 @@ class OdometerService:
         return updated
 
     def _refresh_session_sea(self, utc_start: float, utc_end: float) -> None:
-        """Recompute per-session sea state (median and peak Hs, median Tp over its AUTO minutes) for every session
-        overlapping a processed log, from the odometer rows. A session marked checked with no values had no AUTO."""
+        """Recompute per-session sea state (median and peak Hs, median Tp and Tm02 over its AUTO minutes, and the
+        median GPS + IMU swell figure where there is one) for every session overlapping a processed log, from the
+        odometer rows. A session marked checked with no values had no AUTO."""
         now = datetime.datetime.now(timezone.utc)
         with self.stats_lock:
             sessions = [m for m in self.missions + [self.stats['current_mission']] if m.get('start_time')]
@@ -2397,12 +2419,14 @@ class OdometerService:
             if start is None or end.timestamp() < utc_start or start.timestamp() > utc_end:
                 continue
             rows = [r for r in _read_odometer_since(start) if r['_t'] <= end]
-            hs = [float(r['sea_hs_m']) for r in rows if r.get('sea_hs_m', '').strip()]
-            tp = [float(r['sea_tp_s']) for r in rows if r.get('sea_tp_s', '').strip() and float(r['sea_tp_s']) > 0]
+            col = lambda name, positive=False: [float(r[name]) for r in rows if r.get(name, '').strip()
+                                                and (not positive or float(r[name]) > 0)]
+            med = lambda vals, nd: round(statistics.median(vals), nd) if vals else None
+            hs, swell = col('sea_hs_m'), col('sea_hs_swell_m')
             with self.stats_lock:
-                m.update(sea_hs_med=round(statistics.median(hs), 2) if hs else None,
-                         sea_hs_max=round(max(hs), 2) if hs else None,
-                         sea_tp_med=round(statistics.median(tp), 1) if tp else None,
+                m.update(sea_hs_med=med(hs, 2), sea_hs_max=round(max(hs), 2) if hs else None,
+                         sea_tp_med=med(col('sea_tp_s', True), 1), sea_tm02_med=med(col('sea_tm02_s', True), 1),
+                         sea_hs_swell_med=med(swell, 2), sea_tp_swell_med=med(col('sea_tp_swell_s', True), 1),
                          sea_checked=True)
             changed = True
         if changed:
@@ -2977,9 +3001,9 @@ def _read_odometer_since(since: datetime.datetime) -> List[Dict[str, str]]:
 
 @app.route('/api/timeseries')
 def timeseries():
-    """Scope data: [unix time, volts, CPU degC, CH3, sea Hs] per point, CH3 being depth (m) on a submarine or speed
-    (m/s, from the logged distance) otherwise, and sea Hs (m) the significant wave height filled in from autopilot logs
-    (null where there's none). range is SESSION (this power-on), 24H or 7D; capped at TIMESERIES_MAX_POINTS."""
+    """Scope data: [unix time, volts, CPU degC, CH3, sea Hs, swell Hs] per point, CH3 being depth (m) on a submarine
+    or speed (m/s, from the logged distance) otherwise, sea Hs (m) the significant wave height filled in from autopilot
+    logs and swell Hs (m) the GPS + IMU figure including long swell (null where there's none). range is SESSION (this power-on), 24H or 7D; capped at TIMESERIES_MAX_POINTS."""
     rng = request.args.get('range', 'SESSION').upper()
     now = datetime.datetime.now(timezone.utc)
     if rng == '7D':
@@ -3009,11 +3033,13 @@ def timeseries():
             d0, d1 = num(prev, 'total_distance_m'), num(chunk[-1], 'total_distance_m')
             ch3 = min(max((d1 - d0) / secs, 0.0), MAX_PLAUSIBLE_SPEED_MS) if secs > 0 and d0 is not None and d1 is not None else 0.0
         seas = [v for v in (num(r, 'sea_hs_m') for r in chunk) if v is not None]
+        swells = [v for v in (num(r, 'sea_hs_swell_m') for r in chunk) if v is not None]
         points.append([int(chunk[0]['_t'].timestamp()),
                        round(sum(volts) / len(volts), 3) if volts else None,
                        round(sum(temps) / len(temps), 1) if temps else None,
                        round(ch3, 2) if ch3 is not None else None,
-                       round(sum(seas) / len(seas), 2) if seas else None])
+                       round(sum(seas) / len(seas), 2) if seas else None,
+                       round(sum(swells) / len(swells), 2) if swells else None])
         prev = chunk[-1]
     return jsonify({"status": "success", "data": {"range": rng, "vehicle_type": 'sub' if is_sub else 'boat',
                                                   "start": since.isoformat(), "points": points}})

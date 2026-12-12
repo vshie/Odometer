@@ -132,19 +132,30 @@ each has been closed for an hour, and estimates the sea state for every minute t
 
 - **How:** earth-frame vertical acceleration from the IMU (rotated with the logged roll and pitch), band-passed to
   1–12.5 s periods and integrated twice to heave. **Hs** (significant wave height) is 4 × the standard deviation of heave
-  over a 20-minute window; **Tp** is the peak of the heave spectrum. Roll rms is recorded alongside.
+  over a 20-minute window; **Tp** is the peak of the heave spectrum and **Tm02** the mean period (steadier, and
+  what the trip log shows). Roll rms is recorded alongside.
 - **Only AUTO:** a boat running a mission holds a steady course and speed. Manual driving, docking and handling ashore
   would read as waves, so those minutes are left blank.
-- **Where it goes:** the `sea_hs_m`, `sea_tp_s` and `roll_rms_deg` columns of `odometer.csv` for the matching minutes
+- **Swell, from GPS:** the IMU estimate can't see swell longer than 12.5 s. Where a GPS receiver's height tracks the
+  IMU heave in the wave band (coherence of at least 0.7 over 2.5–6.7 s periods), the two are blended (GPS below
+  0.15 Hz, IMU above, over 1–22 s) into a second, swell-inclusive Hs and its peak period. It's shown as a "swell" line
+  in the trip log when it adds at least 5 cm. Below 0.10 m it reads 0: GPS noise alone reaches about 0.09 m. The
+  headline Hs stays IMU-only, the figure that has matched conditions seen on the water; the swell figure hasn't been
+  checked against observations yet. Each run's receiver, GPS lag and coherence are kept in `sea_state_logs.json`.
+- **Where it goes:** the `sea_hs_m`, `sea_tp_s`, `roll_rms_deg`, `sea_tm02_s`, `sea_hs_swell_m` and `sea_tp_swell_s`
+  columns of `odometer.csv` for the matching minutes
   (matched by GPS time, and only where the odometer also saw the vehicle armed), the trip log's SEA column (median Hs
-  and Tp over the trip's AUTO time; "NO AUTO" if it had none), CH4 on the scope, and the PDF report.
+  and mean period over the trip's AUTO time, plus swell where GPS adds it; "NO AUTO" if it had none), CH4 on the scope
+  (hover shows swell too), and the PDF report.
 - **Backfill:** every log already on the vehicle is processed on first run, oldest first. Processed logs are recorded in
-  `sea_state_logs.json` and done again only if they change. Progress is under `sea_state` in `/stats`.
+  `sea_state_logs.json` and done again only if they change or the method is updated. Progress is under `sea_state` in
+  `/stats`.
 
 It is an estimate from a small boat, not a wave buoy: the method's results have matched conditions seen on the water,
 but it hasn't been calibrated against a buoy at the same spot. While under way, Tp is the period at which the boat meets
-the waves rather than the true wave period. Swell longer than 12.5 s is filtered out: double integration turns slow
-attitude and IMU drift into large false "swell", and a wider band read well above what was really there. Body-frame
+the waves rather than the true wave period. The headline leaves out swell longer than 12.5 s: double integration turns
+slow attitude and IMU drift into large false "swell", and widening the IMU band read well above what was really there.
+That's what the GPS swell figure is for, and why it needs the coherence gate. Body-frame
 AccZ alone reads high on a rolling day (roll leaks into it as false heave), which is why the attitude is used.
 
 ### Maintenance Logging
